@@ -1,0 +1,44 @@
+rules_version = '2';
+service cloud.firestore {
+ match /databases/{db}/documents {
+  function signed() { return request.auth != null; }
+  function profileExists() { return signed() && exists(/databases/$(db)/documents/users/$(request.auth.uid)); }
+  function me() { return get(/databases/$(db)/documents/users/$(request.auth.uid)).data; }
+  function active() { return profileExists() && me().status == 'active'; }
+  function role() { return me().role; }
+  function superAdmin() { return active() && role() == 'superAdmin'; }
+  function leadership() { return active() && role() in ['vicePrincipal','principal','superAdmin']; }
+  function assignedClass(c) { return active() && c in me().classIds; }
+  function ownsResource() { return active() && resource.data.ownerUid == request.auth.uid; }
+  match /users/{uid} {
+   allow read: if active() && (uid == request.auth.uid || superAdmin() || (leadership() && (resource.data.role in ['student','teacher','admin'])) || (role() == 'admin' && resource.data.classIds.hasAny(me().classIds)));
+   allow create, delete: if false;
+   allow update: if active() && uid == request.auth.uid && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['displayName','photoURL','preferredLanguage']);
+  }
+  match /classes/{classId} {
+   allow read: if assignedClass(classId) || leadership();
+   allow write: if superAdmin() || (active() && role() == 'admin' && assignedClass(classId));
+  }
+  match /subjects/{subjectId} { allow read: if active(); allow write: if superAdmin() || (active() && role() in ['vicePrincipal','principal']); }
+  match /assignments/{id} {
+   allow read: if active() && (superAdmin() || resource.data.teacherUid == request.auth.uid || assignedClass(resource.data.classId) || leadership());
+   allow create, update: if active() && role() == 'vicePrincipal'; allow delete: if false;
+  }
+  match /classCodes/{classId} {
+   allow read: if active() && (superAdmin() || role() == 'admin' && assignedClass(classId));
+   allow write: if superAdmin();
+  }
+  match /resources/{id} {
+   allow read: if active() && (resource.data.status == 'published' || superAdmin() || leadership() || (role() == 'admin' && assignedClass(resource.data.classId)) || resource.data.ownerUid == request.auth.uid);
+   allow create: if active() && role() in ['teacher','student'] && request.resource.data.status == 'pending' && request.resource.data.ownerUid == request.auth.uid && request.resource.data.classId in me().classIds;
+   allow update: if active() && ((ownsResource() && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['title','description','filePath'])) || superAdmin() || leadership() || (role() == 'admin' && assignedClass(resource.data.classId)));
+   allow delete: if false;
+  }
+  match /calendarEvents/{id} { allow read: if active(); allow write: if superAdmin() || (active() && role() == 'vicePrincipal'); }
+  match /classSchedules/{classId} { allow read: if assignedClass(classId) || leadership(); allow write: if superAdmin() || (active() && role() == 'admin' && assignedClass(classId)); }
+  match /notifications/{id} { allow read: if active() && resource.data.userUid == request.auth.uid; allow update: if active() && resource.data.userUid == request.auth.uid && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read']); }
+  match /auditLogs/{id} { allow read: if superAdmin() || (active() && role() in ['principal','vicePrincipal']); allow write: if false; }
+  match /settings/{id} { allow read: if active(); allow write: if superAdmin(); }
+  match /{document=**} { allow read, write: if false; }
+ }
+}

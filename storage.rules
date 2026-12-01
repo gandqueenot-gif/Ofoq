@@ -1,0 +1,20 @@
+rules_version = '2';
+service firebase.storage {
+ match /b/{bucket}/o {
+  function signed() { return request.auth != null; }
+  function profile() { return firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data; }
+  function active() { return signed() && profile().status == 'active'; }
+  function superAdmin() { return active() && profile().role == 'superAdmin'; }
+  function classAccess(classId) { return active() && classId in profile().classIds; }
+  function validFile() { return request.resource.size < 25 * 1024 * 1024 && request.resource.contentType.matches('application/pdf|image/(png|jpeg|webp)|text/plain|application/vnd.openxmlformats-officedocument.*'); }
+  // الملفات المنشورة فقط توضع في هذا المسار بعد اعتمادها من الخادم، وتكون للعرض العام.
+  match /publishedResources/{resourceId}/{fileName} { allow read: if true; allow write: if false; }
+  // ملفات قيد المراجعة لا يراها إلا صاحبتها والقيادة والإدارية المسند إليها الفصل.
+  match /pendingResources/{ownerUid}/{classId}/{fileName} {
+   allow read: if active() && (request.auth.uid == ownerUid || superAdmin() || profile().role in ['principal','vicePrincipal'] || (profile().role == 'admin' && classAccess(classId)));
+   allow create: if active() && profile().role in ['student','teacher'] && request.auth.uid == ownerUid && classAccess(classId) && validFile();
+   allow update, delete: if false;
+  }
+  match /{allPaths=**} { allow read, write: if false; }
+ }
+}
